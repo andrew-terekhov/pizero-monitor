@@ -1,0 +1,13 @@
+# The installer fills in @OWNER@ and @UID@.
+[Unit]
+Description=pizero-monitor USB display gadget
+Before=user@@UID@.service
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/pizero-monitor/gadget-setup @OWNER@
+
+[Install]
+WantedBy=multi-user.target

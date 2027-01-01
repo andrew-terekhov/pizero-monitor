@@ -1,0 +1,14 @@
+[Unit]
+Description=pizero-monitor: second monitor through a Raspberry Pi
+StartLimitIntervalSec=0
+
+[Service]
+# Optional: PIZERO_MONITOR_BPP=32, PIZERO_MONITOR_STATS=1, PIZERO_MONITOR_ADDR=...
+EnvironmentFile=-%h/.config/pizero-monitor.env
+ExecStart=%h/.local/share/pizero-monitor/pizero-monitor serve
+ExecStopPost=%h/.local/share/pizero-monitor/pizero-monitor output-off
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

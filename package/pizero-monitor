@@ -1,0 +1,329 @@
+#!/bin/bash
+# pizero-monitor: a second monitor through a Raspberry Pi Zero 2 W.
+#
+#   install pi|phone [--yes]   install on this device; --yes answers questions, but never reboots
+#   uninstall [--yes]          remove it from this device
+#   on | off | toggle          phone: switch the monitor; "on" also survives a restart
+#   status                     what is running
+#   doctor [pi|phone|host]     check this device; "host": can this computer use the Pi as a USB display?
+#   logs                       follow the logs
+#   version
+#
+# serve, output-on W H and output-off are used by the service and by pizero-monitor-send.
+NAME=pizero-monitor
+HERE=$(dirname "$(readlink -f "$0")")
+LIB=$HOME/.local/share/$NAME
+UNITS=$HOME/.config/systemd/user
+DATA=$HOME/.local/share
+RC=$HOME/.config/labwc/rc.xml
+OUT=PIZERO
+ADDR=${PIZERO_MONITOR_ADDR:-172.16.42.1} PORT=${PIZERO_MONITOR_PORT:-5600} BPP=${PIZERO_MONITOR_BPP:-auto}
+GRACE=5   # seconds a lost connection may take to come back before the output goes away
+OTG=dtoverlay=dwc2,dr_mode=otg
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+
+die() { echo "$NAME: $*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+confirm() {
+  [ "$YES" = 1 ] && return 0
+  local a
+  { printf '%s [y/N] ' "$1" >/dev/tty && read -r a </dev/tty; } 2>/dev/null || return 1
+  [[ $a = [yY]* ]]
+}
+role() { cat "$LIB/role" 2>/dev/null; }
+
+### The phone's second output
+
+has_output() { wlr-randr 2>/dev/null | grep -q "^$OUT "; }
+# labwc creates and removes virtual outputs only through a key binding (see bindings).
+key() {
+  local t; for t in /usr/libexec/omarchy-wtype wtype; do
+    have $t && { $t -M logo -k "$1" -m logo; return; }
+  done
+  echo "wtype is missing" >&2; return 1
+}
+wait_output() { # yes|no
+  for _ in $(seq 30); do
+    if has_output; then [ "$1" = yes ] && return 0; else [ "$1" = no ] && return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+output_on() {
+  local x; for _ in $(seq 60); do wlr-randr >/dev/null 2>&1 && break; sleep 1; done  # session still starting
+  if ! has_output; then
+    key F9; wait_output yes || { echo "labwc did not add the output" >&2; return 1; }
+  fi
+  # To the right of the other screens.
+  x=$(wlr-randr --json | jq --arg o "$OUT" '[.[] | select(.name != $o and .enabled) |
+    . as $s | (.modes[] | select(.current)) | (if ($s.transform | test("90|270")) then .height else .width end) / $s.scale + $s.position.x] | max // 0 | floor')
+  wlr-randr --output $OUT --custom-mode "$1x$2@60" --scale 1 --pos "${x:-0},0"
+}
+output_off() { has_output || return 0; key F10; wait_output no; }
+serve() {
+  local wait
+  while :; do
+    if has_output; then wait=$GRACE; else wait=0; fi
+    "$HERE/bin/$NAME-send" "$ADDR" "$PORT" "$BPP" $wait $OUT "$HERE/$NAME"
+    [ $? = 3 ] && output_off
+    sleep 0.5
+  done
+}
+
+say() { notify-send -a "PiZero Monitor" "PiZero Monitor" "$1" 2>/dev/null; echo "$1"; }
+on() { systemctl --user enable -q --now $NAME && say "On. The monitor appears when the Pi is connected."; }
+off() { systemctl --user disable -q --now $NAME && say "Off."; }
+on_phone() { [ "$(role)" = phone ] || die "this command works on the phone, after: $NAME install phone"; }
+
+bindings() { # check|add|remove the two key bindings, then let labwc read them
+  [ -f "$RC" ] || die "no $RC; copy labwc's default there first, usually /etc/xdg/labwc/rc.xml"
+  if [ "$1" = add ] && [ ! -e "$RC.before-$NAME" ]; then cp "$RC" "$RC.before-$NAME"; fi
+  python3 - "$RC" "$1" <<'PY' || return 1
+import os, re, sys, xml.dom.minidom
+path, what = os.path.realpath(sys.argv[1]), sys.argv[2]
+text = open(path, encoding='utf-8').read()
+text = re.sub(r'[ \t]*<!-- pizero-monitor:.*?<!-- /pizero-monitor -->\n', '', text, flags=re.S)
+if what != 'remove':
+    if re.search(r'key="W-F(9|10)"', text):
+        sys.exit('Super+F9 or Super+F10 is already used in rc.xml')
+    if text.count('</keyboard>') != 1:
+        sys.exit('rc.xml needs exactly one <keyboard> section')
+    new = '    <!-- pizero-monitor: adds and removes the second monitor. -->\n'
+    for key, action in (('W-F9', 'Add'), ('W-F10', 'Remove')):
+        new += (f'    <keybind key="{key}" allowWhenLocked="yes">\n'
+                f'      <action name="VirtualOutput{action}" output_name="PIZERO" />\n    </keybind>\n')
+    new += '    <!-- /pizero-monitor -->\n'
+    text = re.sub(r'[ \t]*</keyboard>', lambda m: new + m.group(0), text)
+xml.dom.minidom.parseString(text.encode())
+if what != 'check':
+    with open(path + '.new', 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.chmod(path + '.new', os.stat(path).st_mode & 0o777)
+    os.replace(path + '.new', path)
+PY
+  [ "$1" = check ] || pkill -HUP -x labwc || true
+}
+
+### Installation
+
+copy_package() { # role
+  [ -x "$HERE/bin/$NAME-send" ] || die "run this from an unpacked release, or build one with build.sh"
+  mkdir -p "$DATA" "$UNITS" "$HOME/.local/bin"
+  rm -rf "$LIB.new" "$LIB.old"
+  cp -r "$HERE" "$LIB.new"
+  echo "$1" > "$LIB.new/role"
+  if [ -d "$LIB" ]; then mv "$LIB" "$LIB.old"; fi
+  mv "$LIB.new" "$LIB"
+  rm -rf "$LIB.old"
+  ln -sfn "$LIB/$NAME" "$HOME/.local/bin/$NAME"
+}
+check_install() { # role
+  [ "$(uname -m)" = aarch64 ] || die "the release is for aarch64, this is $(uname -m)"
+  [ "$(id -u)" != 0 ] || die "run this as the normal user, not as root"
+  have systemctl || die "systemd is needed"
+  case $(role) in "$1"|'') ;; *) die "already installed as $(role); run: $NAME uninstall" ;; esac
+}
+
+install_phone() {
+  local t missing=
+  check_install phone
+  for t in wlr-randr jq python3 pkill; do have $t || missing+=" $t"; done
+  have wtype || have /usr/libexec/omarchy-wtype || missing+=" wtype"
+  [ -z "$missing" ] || die "missing programs:$missing"
+  bindings check || die "nothing was changed"
+  echo "This adds Super+F9 and Super+F10 to $RC (backup: rc.xml.before-$NAME) and a user service."
+  confirm "Continue?" || die "nothing was changed"
+  systemctl --user stop $NAME 2>/dev/null || true
+  copy_package phone
+  mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps"
+  install -m644 "$LIB/phone/$NAME.service" "$UNITS/"
+  install -m644 "$LIB/phone/$NAME.svg" "$DATA/icons/hicolor/scalable/apps/"
+  sed "s|@HOME@|$HOME|" "$LIB/phone/$NAME.desktop" > "$DATA/applications/$NAME.desktop"
+  bindings add
+  systemctl --user daemon-reload
+  on
+}
+uninstall_phone() {
+  confirm "Remove $NAME from this phone?" || die "nothing was changed"
+  off || true
+  bindings remove || echo "remove the $NAME lines from $RC by hand" >&2
+  rm -f "$UNITS/$NAME.service" "$DATA/applications/$NAME.desktop" "$DATA/icons/hicolor/scalable/apps/$NAME.svg"
+  systemctl --user daemon-reload
+}
+
+boot_config() { local f; for f in /boot/firmware/config.txt /boot/config.txt; do [ -f $f ] && { echo $f; return; }; done; return 1; }
+has_otg() { grep -q "^$OTG" "$(boot_config)"; }
+
+install_pi() {
+  local edit=no reboot=no model
+  check_install pi
+  model=$(tr -d '\0' 2>/dev/null </proc/device-tree/model) || model=unknown
+  case $model in *"Zero 2"*) ;; *) echo "Note: made for the Raspberry Pi Zero 2 W, this is: $model" ;; esac
+  boot_config >/dev/null || die "no config.txt in /boot/firmware or /boot; is this Raspberry Pi OS?"
+  have sudo || die "sudo is needed"
+  echo "This installs two user services and, with sudo, a system service that creates the USB gadget."
+  if ! has_otg; then
+    edit=yes reboot=yes
+    echo "It also adds \"$OTG\" to $(boot_config) (backup: config.txt.before-$NAME)."
+    echo "That changes the USB driver of the whole Pi and takes effect after a reboot."
+  fi
+  id -nG | grep -qw video || reboot=yes
+  confirm "Continue?" || die "nothing was changed"
+  copy_package pi
+  install -m644 "$LIB/pi/$NAME-usb.service" "$LIB/pi/$NAME-net.service" "$UNITS/"
+  sudo bash "$LIB/$NAME" root-install "$(id -un)" $edit
+  systemctl --user daemon-reload
+  systemctl --user enable -q $NAME-usb $NAME-net
+  if [ $reboot = no ]; then
+    # Takes up to 12 s: the USB receiver first tells the host that the monitor is gone.
+    systemctl --user restart $NAME-usb $NAME-net
+    echo "Installed and running. Check with: $NAME doctor"
+  elif [ "$YES" != 1 ] && confirm "Installed. Reboot now?"; then
+    sudo systemctl reboot
+  else
+    echo "Installed. Reboot the Pi to finish: sudo reboot"
+  fi
+}
+root_install() { # owner, yes|no: edit config.txt
+  local config
+  install -D -m755 -o root -g root "$HERE/pi/gadget-setup" /usr/local/lib/$NAME/gadget-setup
+  sed "s/@OWNER@/$1/; s/@UID@/$(id -u "$1")/" "$HERE/pi/$NAME-gadget.service" > /etc/systemd/system/$NAME-gadget.service
+  chmod 644 /etc/systemd/system/$NAME-gadget.service
+  id -nG "$1" | grep -qw video || usermod -aG video "$1"
+  loginctl enable-linger "$1"
+  systemctl daemon-reload
+  systemctl enable -q $NAME-gadget
+  if [ "$2" = yes ]; then
+    config=$(boot_config)
+    [ -e "$config.before-$NAME" ] || cp "$config" "$config.before-$NAME"
+    printf '\n[all]\n# %s: USB device with a plain cable, USB host with an OTG adapter\n%s\n' $NAME $OTG >> "$config"
+  else
+    systemctl start $NAME-gadget
+  fi
+}
+uninstall_pi() {
+  local edit=no
+  confirm "Remove $NAME from this Pi?" || die "nothing was changed"
+  if grep -q "^# $NAME:" "$(boot_config)" && confirm "Also remove \"$OTG\" from $(boot_config)?"; then edit=yes; fi
+  systemctl --user disable -q --now $NAME-usb $NAME-net || true
+  rm -f "$UNITS/$NAME-usb.service" "$UNITS/$NAME-net.service"
+  systemctl --user daemon-reload
+  sudo bash "$LIB/$NAME" root-uninstall $edit
+  echo "The USB gadget is gone after the next reboot. The user's services still start at boot (loginctl linger)."
+}
+root_uninstall() { # yes|no: edit config.txt
+  systemctl disable -q $NAME-gadget || true
+  rm -rf /etc/systemd/system/$NAME-gadget.service /usr/local/lib/$NAME
+  systemctl daemon-reload
+  [ "$1" = no ] || sed -i "/^# $NAME:/{N;s/.*\n$OTG\$//;/^\$/d}" "$(boot_config)"
+}
+uninstall() {
+  case $(role) in phone) uninstall_phone ;; pi) uninstall_pi ;; *) die "not installed" ;; esac
+  rm -rf "$LIB" "$HOME/.local/bin/$NAME"
+  echo "Removed. Your settings, if any, stay in ~/.config/$NAME.env."
+}
+
+### Checks
+
+bad=0
+ok() { echo "OK    $*"; }
+fail() { echo "FAIL  $*"; bad=1; }
+info() { echo "--    $*"; }
+check() { local what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else fail "$what"; fi; }
+doctor_phone() {
+  local t
+  for t in wlr-randr jq python3; do check "$t is installed" have $t; done
+  if have wtype || have /usr/libexec/omarchy-wtype; then ok "wtype is installed"; else fail "wtype is installed"; fi
+  check "labwc is running" pidof labwc
+  check "the Wayland session answers on $WAYLAND_DISPLAY" wlr-randr
+  if have wayland-info; then
+    for t in ext_image_copy_capture_manager_v1 ext_output_image_capture_source_manager_v1; do
+      if wayland-info 2>/dev/null | grep -q $t; then ok "labwc offers $t"; else fail "labwc offers $t"; fi
+    done
+  else info "wayland-info is not installed, screen capture support not checked"; fi
+  check "key bindings are in rc.xml" grep -q 'output_name="PIZERO"' "$RC"
+  check "the service is running" systemctl --user is-active $NAME
+  if ip -4 addr 2>/dev/null | grep -q "inet $ADDR/"; then ok "the USB network has the address $ADDR"
+  else fail "no $ADDR on this phone: is the Pi connected, and does the USB network use another address?"; fi
+  if has_output; then ok "the second output is on"; else info "the second output is off (it appears when the Pi connects)"; fi
+}
+doctor_pi() {
+  local c=
+  info "$(tr -d '\0' 2>/dev/null </proc/device-tree/model)"
+  check "config.txt has $OTG" has_otg
+  check "a USB device controller is there (needs a reboot after installing)" compgen -G '/sys/class/udc/*'
+  check "the gadget service has run" systemctl is-active $NAME-gadget
+  check "phone mode receiver is running" systemctl --user is-active $NAME-net
+  check "computer mode receiver is running" systemctl --user is-active $NAME-usb
+  check "this user may use /dev/dri/card0" test -w /dev/dri/card0
+  if grep -qx connected /sys/class/drm/card*-HDMI*/status 2>/dev/null; then ok "a monitor is connected"; else fail "a monitor is connected"; fi
+  if systemctl is-active -q display-manager 2>/dev/null; then fail "a desktop is running on the Pi and holds the monitor; boot to the console instead"; fi
+  if ping -c1 -W2 "$ADDR" >/dev/null 2>&1; then ok "the phone answers on $ADDR"
+  else info "no phone on $ADDR (normal in computer mode)"; fi
+}
+doctor_host() {
+  local c e
+  if modinfo gud >/dev/null 2>&1; then ok "gud driver: $(modinfo -F filename gud)"
+  elif zcat /proc/config.gz 2>/dev/null | grep -q '^CONFIG_DRM_GUD=y'; then ok "gud driver is built in"
+  else fail "no gud driver: the kernel needs CONFIG_DRM_GUD=m"; fi
+  if lsusb 2>/dev/null | grep -q 1d50:614d; then ok "the display is on the USB bus"; else info "the display is not on the USB bus"; fi
+  for c in /sys/class/drm/card*-*; do
+    [ "$(basename "$(readlink -f "$c/device/device/driver")")" = gud ] && ok "$(basename "$c"): $(cat "$c/status")"
+  done
+  e=$(pidof labwc | cut -d' ' -f1)
+  if [ -n "$e" ] && tr '\0' '\n' 2>/dev/null <"/proc/$e/environ" | grep -q '^WLR_DRM_DEVICES='; then
+    fail "WLR_DRM_DEVICES is set: labwc will ignore displays that are plugged in later"
+  fi
+}
+doctor() {
+  info "$NAME $(cat "$HERE/VERSION" 2>/dev/null), kernel $(uname -r), $(uname -m), page size $(getconf PAGESIZE)"
+  case ${1:-$(role)} in
+    phone) doctor_phone ;;
+    pi) doctor_pi ;;
+    host) doctor_host ;;
+    *) die "not installed here; name what to check: doctor pi|phone|host" ;;
+  esac
+  return $bad
+}
+status() {
+  case $(role) in
+    phone) systemctl --user --no-pager status $NAME; if has_output; then echo "The second output is on."; else echo "The second output is off."; fi ;;
+    pi) systemctl --user --no-pager status $NAME-net $NAME-usb ;;
+    *) die "not installed" ;;
+  esac
+}
+logs() {
+  case $(role) in
+    phone) exec journalctl --user -u $NAME -n 50 -f ;;
+    pi) exec tail -n 50 -F "$XDG_RUNTIME_DIR/$NAME-net.log" "$XDG_RUNTIME_DIR/$NAME-usb.log" ;;
+    *) die "not installed" ;;
+  esac
+}
+usage() { sed -n '3,11s/^# \{0,1\}//p' "$HERE/$NAME"; }
+
+main() {
+  local cmd=${1:-} a args=(); YES=
+  [ $# = 0 ] || shift
+  for a; do case $a in --yes|-y) YES=1 ;; *) args+=("$a") ;; esac; done
+  set -- "${args[@]}"
+  case $cmd in
+    install) set -e; case ${1:-} in pi) install_pi ;; phone) install_phone ;; *) die "usage: $NAME install pi|phone" ;; esac ;;
+    uninstall) set -e; uninstall ;;
+    root-install) set -e; root_install "$@" ;;
+    root-uninstall) set -e; root_uninstall "$@" ;;
+    on) on_phone; on ;;
+    off) on_phone; off ;;
+    toggle) on_phone; if systemctl --user is-active -q $NAME; then off; else on; fi ;;
+    status) status ;;
+    doctor) doctor "$@" ;;
+    logs) logs ;;
+    version|--version) cat "$HERE/VERSION" ;;
+    help|--help|-h) usage ;;
+    serve) serve ;;
+    output-on) output_on "$@" ;;
+    output-off) output_off ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+# On one line with exit: bash must not read on after an update or removal has replaced this file.
+main "$@"; exit

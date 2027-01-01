@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>pizero-monitor-bench</title>
+<style>*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;font:16px/1.45 sans-serif;background:#fafafa;color:#222}
+#page{position:absolute;inset:0;padding:20px 40px;column-count:2}
+#win{position:absolute;width:800px;height:500px;background:#fff;border:1px solid #888;box-shadow:0 8px 30px #0006;padding:16px;overflow:hidden}
+#bg{position:absolute;inset:0;background:linear-gradient(130deg,#134,#a47 60%,#fb8)}</style>
+<body><script>
+const scene=location.hash.slice(1)||"static",b=document.body;
+const words="display buffer kernel frame compositor latency damage region text screen memory speed window scroll 0123456789 function return const".split(" ");
+let seed=7;const rnd=n=>(seed=(seed*1103515245+12345)&0x7fffffff)%n;
+const text=n=>{let s="";for(let i=0;i<n;i++)s+=words[rnd(words.length)]+" ";return s};
+const el=(id,html)=>{const e=document.createElement("div");e.id=id;e.innerHTML=html||"";b.append(e);return e};
+const loop=f=>{const t0=performance.now();const g=t=>{f((t-t0)/1000);requestAnimationFrame(g)};requestAnimationFrame(g)};
+if(scene=="static"){el("page",("<p>"+text(60)+"</p>").repeat(12))}
+if(scene=="typing"){const p=el("page","<p>"+text(400)+"</p><p id=t></p>");p.style.columnCount="auto";const t=document.getElementById("t");setInterval(()=>t.textContent+=words[rnd(20)][0]||"x",80)}
+if(scene=="scroll"){const p=el("page",("<p>"+text(70)+"</p>").repeat(300));p.style.columnCount="auto";p.style.overflow="scroll";loop(t=>p.scrollTop=Math.round(t*600)%12000)}
+if(scene=="window"){el("bg");const w=el("win","<h2>Window</h2><p>"+text(150)+"</p>");loop(t=>{w.style.left=Math.round(560+500*Math.sin(t*1.7))+"px";w.style.top=Math.round(290+250*Math.sin(t*2.3))+"px"})}
+</script>

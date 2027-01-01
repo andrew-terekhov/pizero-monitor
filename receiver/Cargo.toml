@@ -1,0 +1,28 @@
+[package]
+name = "pizero-monitor"
+version = "0.1.0"
+edition = "2021"
+description = "Receivers for a Raspberry Pi Zero 2 W: USB display (GUD) or network stream in, DRM/KMS out"
+license = "MIT"
+repository = "https://github.com/andrew-terekhov/pizero-monitor"
+
+[[bin]]
+name = "pizero-monitor-usb"
+path = "src/main.rs"
+
+[[bin]]
+name = "pizero-monitor-net"
+path = "src/bin/pizero-monitor-net.rs"
+
+[dependencies]
+anyhow = "1"
+drm = "0.14"
+libc = "0.2"
+# Without safe-decode: faster on Cortex-A53, output bounds are still checked.
+lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = 1

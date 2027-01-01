@@ -1,0 +1,26 @@
+#!/bin/sh
+# Creates the GUD USB gadget and hands it to an unprivileged user, who runs the receiver.
+set -e
+OWNER=${1:?usage: gadget-setup <user>}
+G=/sys/kernel/config/usb_gadget/pizero-monitor
+FFS=/run/pizero-monitor/ffs
+modprobe libcomposite
+modprobe usb_f_fs
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+if [ ! -d $G ]; then
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/ffs.gud
+	# Openmoko's ID for GUD displays; the host driver matches on it.
+	echo 0x1d50 > $G/idVendor
+	echo 0x614d > $G/idProduct
+	echo 0x0200 > $G/bcdUSB
+	echo pizero-monitor > $G/strings/0x409/manufacturer
+	echo "Pi Zero USB Display" > $G/strings/0x409/product
+	tr -d '\0' < /proc/device-tree/serial-number > $G/strings/0x409/serialnumber
+	echo GUD > $G/configs/c.1/strings/0x409/configuration
+	echo 0xc0 > $G/configs/c.1/bmAttributes
+	echo 2 > $G/configs/c.1/MaxPower
+	ln -s $G/functions/ffs.gud $G/configs/c.1/
+fi
+mkdir -p $FFS
+mountpoint -q $FFS || mount -t functionfs -o "uid=$(id -u "$OWNER"),gid=$(id -g "$OWNER")" gud $FFS
+chown $OWNER $G/UDC

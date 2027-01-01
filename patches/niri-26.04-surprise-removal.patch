@@ -1,0 +1,15 @@
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -1123,8 +1123,10 @@
+     fn device_removed(&mut self, device_id: dev_t, niri: &mut Niri) {
+         debug!("removing device: {device_id}");
+ 
+-        let Ok(node) = DrmNode::from_dev_id(device_id) else {
+-            warn!("error creating DrmNode");
++        // A surprise-removed device (e.g. an unplugged USB display) is already gone from sysfs, so
++        // DrmNode::from_dev_id() would fail; look the node up among the devices we know instead.
++        let Some(node) = self.devices.keys().copied().find(|n| n.dev_id() == device_id) else {
++            debug!("not a known device, skipping");
+             return;
+         };
+ 

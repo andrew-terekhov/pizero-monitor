@@ -1,0 +1,15 @@
+[Unit]
+Description=pizero-monitor: receiver for phone mode
+StartLimitIntervalSec=0
+
+[Service]
+# Optional receiver options, e.g. NET_ARGS=--stats --connect 172.16.42.1:5600
+EnvironmentFile=-%h/.config/pizero-monitor.env
+ExecStart=%h/.local/share/pizero-monitor/bin/pizero-monitor-net $NET_ARGS
+StandardOutput=truncate:%t/pizero-monitor-net.log
+StandardError=inherit
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target

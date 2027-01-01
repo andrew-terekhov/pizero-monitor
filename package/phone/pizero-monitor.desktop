@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PiZero Monitor
+Comment=Turn the second monitor on the Raspberry Pi on or off
+Exec=@HOME@/.local/bin/pizero-monitor toggle
+Icon=@HOME@/.local/share/icons/hicolor/scalable/apps/pizero-monitor.svg
+Terminal=false
+Categories=Utility;
