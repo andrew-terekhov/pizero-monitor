@@ -8,7 +8,7 @@ PKG=pizero-monitor-$V-aarch64
 mkdir -p build receiver/target
 rm -rf build/* dist; mkdir -p "build/$PKG/bin" build/proto dist
 
-shellcheck -s bash -S warning package/pizero-monitor install.sh tests/cli-test.sh
+shellcheck -s bash -S warning package/pizero-monitor install.sh tests/*.sh
 shellcheck -S warning build.sh deploy.sh scripts/*.sh package/pi/gadget-setup
 
 # Tests and the release use separate target directories, so they can run side by side.

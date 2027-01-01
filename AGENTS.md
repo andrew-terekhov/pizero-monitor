@@ -14,6 +14,7 @@ Read `README.md` for usage, `docs/architecture.md` for design and protocol, and 
 ## Working on it
 
 - `./build.sh` builds, runs all tests and writes `dist/`. Run it before you call a change finished.
+- `tests/labwc-test.sh` runs the phone side against a real labwc in a container, without a screen or a Pi.
 - `./deploy.sh pi|phone user@host` installs the result over SSH. The second monitor disappears for some seconds.
 - The protocol has no version negotiation beyond its magic numbers. If you change a message, change sender, receiver, magic and docs together.
 - The sender's `memcmp` and the receiver's unpacking are the hot paths. Measure with `PIZERO_MONITOR_STATS=1` and `NET_ARGS=--stats`.
